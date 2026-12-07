@@ -6,6 +6,8 @@ import api from "../services/api";
 import type { BoardResponse } from "../types/board";
 import "./Whiteboard.css";
 import axios from "axios";
+import {createSocketConnection} from "../services/socket";
+import type {Socket}  from "socket.io-client";
 
 type Tool = "pen" | "eraser";
 type Point = {
@@ -44,6 +46,29 @@ export default function Whiteboard() {
     const [elements, setElements] = useState<SavedElement[]>([]);
 
     const currentStroke = useRef<StrokeData | null>(null);
+    
+
+    useEffect(()=>{
+        let socket: Socket|undefined;
+        try{
+            socket = createSocketConnection();
+            socket.on("connect",()=>{
+                console.log("Socket connected:", socket?.id);
+            });
+            socket.on("connect_error",(error)=>{
+                console.log("socket connection error", error.message);
+            });
+            socket.on("disconnect",(reason)=>{
+                console.log("socket disconnected", reason);
+            });
+            socket.connect();
+        }catch(error){
+            console.log("unabe to intialize socket:", error);
+        }
+        return()=>{
+            socket?.disconnect();
+        }
+    },[]);
 
     useEffect(() => {
         if (!board?.roomId) return;

@@ -1,34 +1,39 @@
+
 import dotenv from "dotenv";
 dotenv.config();
+
+import http from "http";
+
 import app from "./app";
 import connectDB from "./config/db";
-import mongoose from "mongoose";
+import { initializeSocket } from "./socket";
 
-const PORT = process.env.PORT || 5000;
+const PORT = Number(process.env.PORT) || 5000;
 
+// Create one HTTP server for both Express and Socket.IO
+const httpServer = http.createServer(app);
 
-app.get("/health", (_req, res) => {
-  const dbConnected = mongoose.connection.readyState === 1;
+// Attach Socket.IO to the same HTTP server
+initializeSocket(httpServer);
 
-  res.status(dbConnected ? 200 : 503).json({
-    status: dbConnected ? "ok" : "degraded",
-    service: "CollabBoard API",
-    database: dbConnected ? "connected" : "disconnected",
-  });
-});
 const startServer = async (): Promise<void> => {
-  if (!process.env.JWT_SECRET) {
-    throw new Error("JWT_SECRET is missing from .env");
+  try {
+    if (!process.env.JWT_SECRET) {
+      throw new Error("JWT_SECRET is missing from environment variables");
+    }
+
+    // Connect to MongoDB
+    await connectDB();
+
+    // Start HTTP and Socket.IO server
+    httpServer.listen(PORT, () => {
+      console.log(`Server running on port ${PORT}`);
+      console.log("Socket.IO server initialized successfully");
+    });
+  } catch (error) {
+    console.error("Failed to start server:", error);
+    process.exit(1);
   }
-
-  await connectDB();
-
-  app.listen(PORT, () => {
-    console.log(`Server running on port ${PORT}`);
-  });
 };
 
-startServer().catch((error: unknown) => {
-  console.error("Failed to start server:", error);
-  process.exit(1);
-});
+startServer();
