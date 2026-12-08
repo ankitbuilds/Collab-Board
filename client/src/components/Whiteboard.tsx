@@ -31,6 +31,7 @@ type SavedElement = {
 export default function Whiteboard() {
     const { roomId } = useParams<{ roomId: string }>();
     const navigate = useNavigate();
+    const socketRef = useRef<Socket | null>(null);
 
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const isDrawing = useRef(false);
@@ -48,27 +49,78 @@ export default function Whiteboard() {
     const currentStroke = useRef<StrokeData | null>(null);
     
 
-    useEffect(()=>{
-        let socket: Socket|undefined;
-        try{
-            socket = createSocketConnection();
-            socket.on("connect",()=>{
-                console.log("Socket connected:", socket?.id);
-            });
-            socket.on("connect_error",(error)=>{
-                console.log("socket connection error", error.message);
-            });
-            socket.on("disconnect",(reason)=>{
-                console.log("socket disconnected", reason);
-            });
-            socket.connect();
-        }catch(error){
-            console.log("unabe to intialize socket:", error);
+    useEffect(() => {
+    let socket: Socket;
+
+    try {
+        socket = createSocketConnection();
+
+        socketRef.current = socket;
+
+        socket.on("connect", () => {
+            console.log("Socket connected:", socket.id);
+        });
+
+        socket.on("connect_error", (error) => {
+            console.error("Socket connection error:", error.message);
+        });
+
+        socket.on("disconnect", (reason) => {
+            console.log("Socket disconnected:", reason);
+        });
+
+        socket.connect();
+    } catch (error) {
+        console.error("Unable to initialize socket:", error);
+    }
+
+    return () => {
+        socketRef.current?.disconnect();
+        socketRef.current = null;
+    };
+}, []);
+
+    useEffect(() => {
+    const socket = socketRef.current;
+    const roomId = board?.roomId;
+
+    if (!socket || !roomId) return;
+
+    // Join the board whenever the socket connects or reconnects.
+    const joinBoard = () => {
+        socket.emit(
+            "join-board",
+            { roomId },
+            (response: {
+                success: boolean;
+                message: string;
+                roomId?: string;
+            }) => {
+                if (response.success) {
+                    console.log("Board room joined:", response.roomId);
+                } else {
+                    console.error("Unable to join board:", response.message);
+                }
+            }
+        );
+    };
+
+    socket.on("connect", joinBoard);
+
+    // Handle the case where the socket is already connected.
+    if (socket.connected) {
+        joinBoard();
+    }
+
+    return () => {
+        socket.off("connect", joinBoard);
+
+        if (socket.connected) {
+            socket.emit("leave-board", { roomId });
         }
-        return()=>{
-            socket?.disconnect();
-        }
-    },[]);
+    };
+}, [board?.roomId]);
+
 
     useEffect(() => {
         if (!board?.roomId) return;

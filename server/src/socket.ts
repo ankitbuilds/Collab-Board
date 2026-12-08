@@ -2,15 +2,30 @@
 import { Server } from "socket.io";
 import type { Server as HttpServer } from "http";
 import jwt, { JwtPayload } from "jsonwebtoken";
+import Board from "./models/Board";
 
 let io: Server | null = null;
 
 interface AuthenticatedSocketData {
   userId?: string;
+  boardRoom?: string;
 }
 
+interface BoardRoomPayload {
+  roomId?: string;
+}
+
+interface BoardRoomResponse {
+  success: boolean;
+  message: string;
+  roomId?: string;
+}
+
+const getRoomName = (roomId: string): string => {
+  return `board:${roomId}`;
+};
+
 export const initializeSocket = (httpServer: HttpServer): Server => {
-  // Allowed frontend origins
   const allowedOrigins = (
     process.env.CLIENT_URL ||
     "http://localhost:5173,https://collab-board-gold.vercel.app"
@@ -19,7 +34,6 @@ export const initializeSocket = (httpServer: HttpServer): Server => {
     .map((url) => url.trim().replace(/\/$/, ""))
     .filter(Boolean);
 
-  // Initialize Socket.IO
   io = new Server(httpServer, {
     cors: {
       origin: (origin, callback) => {
@@ -50,16 +64,14 @@ export const initializeSocket = (httpServer: HttpServer): Server => {
     },
   });
 
-  // Authenticate incoming socket connections using JWT
+  // JWT authentication
   io.use((socket, next) => {
     try {
       const token = socket.handshake.auth?.token;
       const secret = process.env.JWT_SECRET;
 
       if (!secret) {
-        return next(
-          new Error("Authentication configuration error")
-        );
+        return next(new Error("Authentication configuration error"));
       }
 
       if (typeof token !== "string" || !token.trim()) {
@@ -90,13 +102,165 @@ export const initializeSocket = (httpServer: HttpServer): Server => {
     }
   });
 
-  // Runs only after successful authentication
   io.on("connection", (socket) => {
+    const socketData = socket.data as AuthenticatedSocketData;
+
     console.log(
       "Socket connected:",
       socket.id,
       "User:",
-      socket.data.userId
+      socketData.userId
+    );
+
+    // JOIN BOARD ROOM
+    socket.on(
+      "join-board",
+      async (
+        payload: BoardRoomPayload,
+        acknowledge?: (response: BoardRoomResponse) => void
+      ) => {
+        const reply = (
+          response: BoardRoomResponse
+        ) => {
+          if (typeof acknowledge === "function") {
+            acknowledge(response);
+          }
+        };
+
+        try {
+          const userId = socketData.userId;
+          const roomId = payload?.roomId?.trim();
+
+          if (!userId) {
+            reply({
+              success: false,
+              message: "Authentication required",
+            });
+            return;
+          }
+
+          if (!roomId) {
+            reply({
+              success: false,
+              message: "Board room ID is required",
+            });
+            return;
+          }
+
+          // Verify that the board exists
+          const board = await Board.findOne({ roomId });
+
+          if (!board) {
+            reply({
+              success: false,
+              message: "Board not found",
+            });
+            return;
+          }
+
+          // Verify board ownership or participation
+          const isOwner = board.owner.equals(userId);
+
+          const isParticipant = board.participants.some(
+            (participantId) => participantId.equals(userId)
+          );
+
+          if (!isOwner && !isParticipant) {
+            reply({
+              success: false,
+              message: "You do not have access to this board",
+            });
+            return;
+          }
+
+          // Leave the previously joined board, if any
+          if (socketData.boardRoom) {
+            await socket.leave(
+              getRoomName(socketData.boardRoom)
+            );
+          }
+
+          // Join the authorized board room
+          await socket.join(getRoomName(roomId));
+
+          socketData.boardRoom = roomId;
+
+          console.log(
+            `User ${userId} joined board room ${roomId}`
+          );
+
+          reply({
+            success: true,
+            message: "Successfully joined board room",
+            roomId,
+          });
+        } catch (error) {
+          console.error("Join board room error:", error);
+
+          reply({
+            success: false,
+            message: "Failed to join board room",
+          });
+        }
+      }
+    );
+
+    // LEAVE BOARD ROOM
+    socket.on(
+      "leave-board",
+      async (
+        payload: BoardRoomPayload,
+        acknowledge?: (response: BoardRoomResponse) => void
+      ) => {
+        const reply = (
+          response: BoardRoomResponse
+        ) => {
+          if (typeof acknowledge === "function") {
+            acknowledge(response);
+          }
+        };
+
+        try {
+          const roomId = payload?.roomId?.trim();
+
+          if (!roomId) {
+            reply({
+              success: false,
+              message: "Board room ID is required",
+            });
+            return;
+          }
+
+          if (socketData.boardRoom !== roomId) {
+            reply({
+              success: false,
+              message: "You are not in this board room",
+            });
+            return;
+          }
+
+          await socket.leave(getRoomName(roomId));
+
+          socketData.boardRoom = undefined;
+
+          console.log(
+            `User ${socketData.userId} left board room ${roomId}`
+          );
+
+          reply({
+            success: true,
+            message: "Successfully left board room",
+            roomId,
+          });
+        } catch (error) {
+          console.error("Leave board room error:", error);
+
+          reply({
+            success: false,
+            message: "Failed to leave board room",
+          });
+        }
+      }
     );
 
     socket.on("disconnect", (reason) => {
@@ -114,7 +278,6 @@ export const initializeSocket = (httpServer: HttpServer): Server => {
   return io;
 };
 
-// Access Socket.IO instance from other files
 export const getIO = (): Server => {
   if (!io) {
     throw new Error("Socket.IO has not been initialized");
