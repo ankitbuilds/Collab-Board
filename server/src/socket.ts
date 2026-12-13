@@ -49,10 +49,7 @@ export const initializeSocket = (httpServer: HttpServer): Server => {
           normalizedOrigin.startsWith("http://127.0.0.1:") ||
           normalizedOrigin.startsWith("http://[::1]:");
 
-        if (
-          allowedOrigins.includes(normalizedOrigin) ||
-          isLocalhost
-        ) {
+        if (allowedOrigins.includes(normalizedOrigin) || isLocalhost) {
           callback(null, true);
           return;
         }
@@ -64,7 +61,7 @@ export const initializeSocket = (httpServer: HttpServer): Server => {
     },
   });
 
-  // JWT authentication
+  // Authenticate every Socket.IO connection using JWT.
   io.use((socket, next) => {
     try {
       const token = socket.handshake.auth?.token;
@@ -119,17 +116,20 @@ export const initializeSocket = (httpServer: HttpServer): Server => {
         payload: BoardRoomPayload,
         acknowledge?: (response: BoardRoomResponse) => void
       ) => {
-        const reply = (
-          response: BoardRoomResponse
-        ) => {
+        const reply = (response: BoardRoomResponse) => {
           if (typeof acknowledge === "function") {
             acknowledge(response);
           }
         };
 
         try {
+          console.log("JOIN BOARD EVENT RECEIVED:", payload);
+
           const userId = socketData.userId;
-          const roomId = payload?.roomId?.trim();
+          const roomId =
+            typeof payload?.roomId === "string"
+              ? payload.roomId.trim()
+              : "";
 
           if (!userId) {
             reply({
@@ -147,10 +147,12 @@ export const initializeSocket = (httpServer: HttpServer): Server => {
             return;
           }
 
-          // Verify that the board exists
+          // Find the board.
           const board = await Board.findOne({ roomId });
 
           if (!board) {
+            console.log("Board not found:", roomId);
+
             reply({
               success: false,
               message: "Board not found",
@@ -158,14 +160,20 @@ export const initializeSocket = (httpServer: HttpServer): Server => {
             return;
           }
 
-          // Verify board ownership or participation
-          const isOwner = board.owner.equals(userId);
+          // Check board permissions.
+          const isOwner = String(board.owner) === userId;
 
           const isParticipant = board.participants.some(
-            (participantId) => participantId.equals(userId)
+            (participantId) => String(participantId) === userId
           );
 
           if (!isOwner && !isParticipant) {
+            console.log(
+              "Board access denied:",
+              userId,
+              roomId
+            );
+
             reply({
               success: false,
               message: "You do not have access to this board",
@@ -173,14 +181,14 @@ export const initializeSocket = (httpServer: HttpServer): Server => {
             return;
           }
 
-          // Leave the previously joined board, if any
+          // Leave the previous room, if any.
           if (socketData.boardRoom) {
             await socket.leave(
               getRoomName(socketData.boardRoom)
             );
           }
 
-          // Join the authorized board room
+          // Join the authorized room.
           await socket.join(getRoomName(roomId));
 
           socketData.boardRoom = roomId;
@@ -212,16 +220,17 @@ export const initializeSocket = (httpServer: HttpServer): Server => {
         payload: BoardRoomPayload,
         acknowledge?: (response: BoardRoomResponse) => void
       ) => {
-        const reply = (
-          response: BoardRoomResponse
-        ) => {
+        const reply = (response: BoardRoomResponse) => {
           if (typeof acknowledge === "function") {
             acknowledge(response);
           }
         };
 
         try {
-          const roomId = payload?.roomId?.trim();
+          const roomId =
+            typeof payload?.roomId === "string"
+              ? payload.roomId.trim()
+              : "";
 
           if (!roomId) {
             reply({

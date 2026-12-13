@@ -6,35 +6,44 @@ import api from "../services/api";
 import type { BoardResponse } from "../types/board";
 import "./Whiteboard.css";
 import axios from "axios";
-import {createSocketConnection} from "../services/socket";
-import type {Socket}  from "socket.io-client";
+import { createSocketConnection } from "../services/socket";
+import type { Socket } from "socket.io-client";
 
 type Tool = "pen" | "eraser";
+
 type Point = {
     x: number;
     y: number;
 };
+
 type StrokeData = {
     points: Point[];
     color: string;
     brushSize: number;
-    tool: "pen" | "eraser";
-}
+    tool: Tool;
+};
+
 type SavedElement = {
-    id: String;
+    id: string;
     type: "line";
     data: StrokeData;
     createdBy: string;
+};
 
-}
+type JoinBoardResponse = {
+    success: boolean;
+    message: string;
+    roomId?: string;
+};
 
 export default function Whiteboard() {
     const { roomId } = useParams<{ roomId: string }>();
     const navigate = useNavigate();
-    const socketRef = useRef<Socket | null>(null);
 
+    const socketRef = useRef<Socket | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const isDrawing = useRef(false);
+    const currentStroke = useRef<StrokeData | null>(null);
 
     const [tool, setTool] = useState<Tool>("pen");
     const [color, setColor] = useState("#2563eb");
@@ -46,82 +55,159 @@ export default function Whiteboard() {
 
     const [elements, setElements] = useState<SavedElement[]>([]);
 
-    const currentStroke = useRef<StrokeData | null>(null);
-    
-
+    // 1. Initialize Socket.IO connection.
     useEffect(() => {
-    let socket: Socket;
+        let socket: Socket;
 
-    try {
-        socket = createSocketConnection();
+        try {
+            socket = createSocketConnection();
 
-        socketRef.current = socket;
+            socketRef.current = socket;
 
-        socket.on("connect", () => {
-            console.log("Socket connected:", socket.id);
-        });
+            socket.on("connect", () => {
+                console.log("Socket connected:", socket.id);
+            });
 
-        socket.on("connect_error", (error) => {
-            console.error("Socket connection error:", error.message);
-        });
+            socket.on("connect_error", (error) => {
+                console.error(
+                    "Socket connection error:",
+                    error.message
+                );
+            });
 
-        socket.on("disconnect", (reason) => {
-            console.log("Socket disconnected:", reason);
-        });
+            socket.on("disconnect", (reason) => {
+                console.log("Socket disconnected:", reason);
+            });
 
-        socket.connect();
-    } catch (error) {
-        console.error("Unable to initialize socket:", error);
-    }
+            socket.connect();
+        } catch (error) {
+            console.error("Unable to initialize socket:", error);
+        }
 
-    return () => {
-        socketRef.current?.disconnect();
-        socketRef.current = null;
-    };
-}, []);
+        return () => {
+            socketRef.current?.disconnect();
+            socketRef.current = null;
+        };
+    }, []);
 
+    // 2. Load board details.
     useEffect(() => {
-    const socket = socketRef.current;
-    const roomId = board?.roomId;
+        if (!roomId) {
+            setError("Invalid board room ID");
+            setLoading(false);
+            return;
+        }
 
-    if (!socket || !roomId) return;
+        let cancelled = false;
 
-    // Join the board whenever the socket connects or reconnects.
-    const joinBoard = () => {
-        socket.emit(
-            "join-board",
-            { roomId },
-            (response: {
-                success: boolean;
-                message: string;
-                roomId?: string;
-            }) => {
-                if (response.success) {
-                    console.log("Board room joined:", response.roomId);
-                } else {
-                    console.error("Unable to join board:", response.message);
+        const loadBoard = async () => {
+            try {
+                setLoading(true);
+                setError("");
+
+                const response = await api.get<BoardResponse>(
+                    `/boards/${encodeURIComponent(roomId)}`
+                );
+
+                if (!cancelled) {
+                    const loadedBoard = response.data.board;
+
+                    if (!loadedBoard) {
+                        setError("Board not found.");
+                        return;
+                    }
+
+                    console.log("Board loaded:", loadedBoard);
+                    console.log("Board room ID:", loadedBoard.roomId);
+
+                    setBoard(loadedBoard);
+                }
+            } catch (error) {
+                if (!cancelled) {
+                    setError("Unable to load board. Check your access.");
+                }
+
+                console.error("Load board error:", error);
+            } finally {
+                if (!cancelled) {
+                    setLoading(false);
                 }
             }
-        );
-    };
+        };
 
-    socket.on("connect", joinBoard);
+        void loadBoard();
 
-    // Handle the case where the socket is already connected.
-    if (socket.connected) {
-        joinBoard();
-    }
+        return () => {
+            cancelled = true;
+        };
+    }, [roomId]);
 
-    return () => {
-        socket.off("connect", joinBoard);
+    // 3. Join the Socket.IO board room.
+    useEffect(() => {
+        const socket = socketRef.current;
+        const currentRoomId = board?.roomId;
 
-        if (socket.connected) {
-            socket.emit("leave-board", { roomId });
+        console.log("Checking board room:", {
+            socketExists: !!socket,
+            socketConnected: socket?.connected,
+            roomId: currentRoomId,
+        });
+
+        if (!socket || !currentRoomId) {
+            console.log(
+                "Cannot join board: socket or room ID is missing"
+            );
+            return;
         }
-    };
-}, [board?.roomId]);
 
+        const joinBoard = () => {
+            console.log("Emitting join-board:", currentRoomId);
 
+            socket.emit(
+                "join-board",
+                { roomId: currentRoomId },
+                (response: JoinBoardResponse) => {
+                    console.log("Join board response:", response);
+
+                    if (response.success) {
+                        console.log(
+                            "Board room joined:",
+                            response.roomId
+                        );
+                    } else {
+                        console.error(
+                            "Unable to join board:",
+                            response.message
+                        );
+                    }
+                }
+            );
+        };
+
+        // Join whenever the socket connects or reconnects.
+        socket.on("connect", joinBoard);
+
+        // Also handle an already-connected socket.
+        if (socket.connected) {
+            joinBoard();
+        }
+
+        return () => {
+            socket.off("connect", joinBoard);
+
+            if (socket.connected) {
+                socket.emit(
+                    "leave-board",
+                    { roomId: currentRoomId },
+                    (response: JoinBoardResponse) => {
+                        console.log("Leave board response:", response);
+                    }
+                );
+            }
+        };
+    }, [board?.roomId]);
+
+    // 4. Load saved drawings.
     useEffect(() => {
         if (!board?.roomId) return;
 
@@ -131,7 +217,9 @@ export default function Whiteboard() {
             try {
                 const response = await api.get<{
                     elements: SavedElement[];
-                }>(`/boards/${encodeURIComponent(board.roomId)}/elements`);
+                }>(
+                    `/boards/${encodeURIComponent(board.roomId)}/elements`
+                );
 
                 if (!cancelled) {
                     setElements(response.data.elements);
@@ -140,6 +228,7 @@ export default function Whiteboard() {
                 if (!cancelled) {
                     setError("Unable to load saved drawings.");
                 }
+
                 console.error("Load drawings error:", error);
             }
         };
@@ -151,9 +240,7 @@ export default function Whiteboard() {
         };
     }, [board?.roomId]);
 
-
-
-
+    // 5. Render saved drawings on the canvas.
     useEffect(() => {
         const canvas = canvasRef.current;
         if (!canvas) return;
@@ -177,7 +264,9 @@ export default function Whiteboard() {
                 tool === "eraser" ? brushSize * 4 : brushSize;
 
             context.globalCompositeOperation =
-                tool === "eraser" ? "destination-out" : "source-over";
+                tool === "eraser"
+                    ? "destination-out"
+                    : "source-over";
 
             context.moveTo(points[0].x, points[0].y);
 
@@ -198,61 +287,25 @@ export default function Whiteboard() {
         context.globalCompositeOperation = "source-over";
     }, [elements]);
 
-    // Fetch board details when the room ID changes.
-    useEffect(() => {
-        if (!roomId) {
-            setError("Invalid board room ID");
-            setLoading(false);
-            return;
-        }
-
-        let cancelled = false;
-
-        const loadBoard = async () => {
-            try {
-                setLoading(true);
-                setError("");
-
-                const response = await api.get<BoardResponse>(
-                    `/boards/${encodeURIComponent(roomId)}`
-                );
-
-                if (!cancelled) {
-                    setBoard(response.data.board);
-                }
-            } catch {
-                if (!cancelled) {
-                    setError("Unable to load board. Check your access.");
-                }
-            } finally {
-                if (!cancelled) {
-                    setLoading(false);
-                }
-            }
-        };
-
-        void loadBoard();
-
-        return () => {
-            cancelled = true;
-        };
-    }, [roomId]);
-
+    // Convert pointer coordinates to canvas coordinates.
     const getCanvasPosition = (
         event: ReactPointerEvent<HTMLCanvasElement>
-    ) => {
+    ): Point => {
         const canvas = canvasRef.current!;
 
         const rect = canvas.getBoundingClientRect();
 
         return {
-            x: (event.clientX - rect.left) *
+            x:
+                (event.clientX - rect.left) *
                 (canvas.width / rect.width),
-            y: (event.clientY - rect.top) *
+            y:
+                (event.clientY - rect.top) *
                 (canvas.height / rect.height),
         };
     };
 
+    // 6. Start drawing.
     const startDrawing = (
         event: ReactPointerEvent<HTMLCanvasElement>
     ) => {
@@ -279,8 +332,10 @@ export default function Whiteboard() {
 
         context.lineCap = "round";
         context.lineJoin = "round";
+
         context.globalCompositeOperation =
             tool === "eraser" ? "destination-out" : "source-over";
+
         context.strokeStyle = color;
         context.lineWidth =
             tool === "eraser" ? brushSize * 4 : brushSize;
@@ -289,7 +344,10 @@ export default function Whiteboard() {
         context.stroke();
     };
 
-    const draw = (event: ReactPointerEvent<HTMLCanvasElement>) => {
+    // 7. Continue drawing.
+    const draw = (
+        event: ReactPointerEvent<HTMLCanvasElement>
+    ) => {
         if (!isDrawing.current || !currentStroke.current) return;
 
         const canvas = canvasRef.current;
@@ -306,6 +364,7 @@ export default function Whiteboard() {
         context.stroke();
     };
 
+    // 8. Save drawing to the backend.
     const stopDrawing = async () => {
         if (!isDrawing.current) return;
 
@@ -349,6 +408,7 @@ export default function Whiteboard() {
         }
     };
 
+    // 9. Clear the visible canvas.
     const clearCanvas = () => {
         const canvas = canvasRef.current;
         if (!canvas) return;
@@ -366,7 +426,10 @@ export default function Whiteboard() {
     if (error || !board) {
         return (
             <main>
-                <p role="alert">{error || "Board not found"}</p>
+                <p role="alert">
+                    {error || "Board not found"}
+                </p>
+
                 <button onClick={() => navigate("/dashboard")}>
                     Back to Dashboard
                 </button>
@@ -378,7 +441,9 @@ export default function Whiteboard() {
         <main className="whiteboard-container">
             <header>
                 <h1>{board.name}</h1>
+
                 <p>Room ID: {board.roomId}</p>
+
                 <button onClick={() => navigate("/dashboard")}>
                     Back to Dashboard
                 </button>
@@ -403,6 +468,7 @@ export default function Whiteboard() {
 
                 <label>
                     Color
+
                     <input
                         type="color"
                         value={color}
@@ -413,6 +479,7 @@ export default function Whiteboard() {
 
                 <label>
                     Brush size: {brushSize}px
+
                     <input
                         type="range"
                         min="1"
@@ -440,6 +507,7 @@ export default function Whiteboard() {
                 onPointerCancel={stopDrawing}
                 onLostPointerCapture={() => {
                     isDrawing.current = false;
+                    currentStroke.current = null;
                 }}
             />
         </main>
