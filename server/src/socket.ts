@@ -193,6 +193,13 @@ export const initializeSocket = (httpServer: HttpServer): Server => {
 
           socketData.boardRoom = roomId;
 
+          console.log("ROOM JOIN VERIFIED:", {
+            socketId: socket.id,
+            userId,
+            roomId,
+            rooms: [...socket.rooms],
+          });
+
           console.log(
             `User ${userId} joined board room ${roomId}`
           );
