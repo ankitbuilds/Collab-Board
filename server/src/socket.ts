@@ -288,20 +288,54 @@ export const initializeSocket = (httpServer: HttpServer): Server => {
       );
     });
 
-    socket.on("drawing-created", (element: unknown)=>{
-      try{
-        const roomId = socketData.boardRoom;
-        if(!roomId){
-          console.log("Drawing rejected: User is not in a aboard room");
-          return;
+    socket.on(
+      "drawing-created",
+      (
+        element: unknown,
+        acknowledge?: (response: {
+          success: boolean;
+          message: string;
+        }) => void
+      ) => {
+        try {
+          const roomId = socketData.boardRoom;
+
+          console.log("DRAWING EVENT RECEIVED:", {
+            socketId: socket.id,
+            userId: socketData.userId,
+            roomId,
+          });
+
+          if (!roomId) {
+            acknowledge?.({
+              success: false,
+              message: "User has not joined a board room",
+            });
+            return;
+          }
+
+          // Broadcast to other users in this board room.
+          socket.to(getRoomName(roomId)).emit(
+            "new-drawing",
+            element
+          );
+
+          console.log("DRAWING BROADCAST SUCCESS:", roomId);
+
+          acknowledge?.({
+            success: true,
+            message: "Drawing broadcast successfully",
+          });
+        } catch (error) {
+          console.error("DRAWING BROADCAST ERROR:", error);
+
+          acknowledge?.({
+            success: false,
+            message: "Drawing broadcast failed",
+          });
         }
-        console.log("New drawin received from:", socket.id);
-        socket.to(getRoomName(roomId)).emit("new drawing", element);
-        console.log("Drawing broadcasted to room", roomId);
-      }catch(error){
-        console.error("Drawing broadcast error:", error);
       }
-    })
+    );
   });
 
   console.log("Socket.IO initialized");

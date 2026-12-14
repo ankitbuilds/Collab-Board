@@ -396,7 +396,16 @@ export default function Whiteboard() {
             ]);
 
             // Notify the backend about the new drawing.
-            socketRef.current?.emit("drawing-created", savedElement);
+            socketRef.current?.emit(
+                "drawing-created",
+                savedElement,
+                (response: {
+                    success: boolean;
+                    message: string;
+                }) => {
+                    console.log("Broadcast acknowledgement:", response);
+                }
+            );
 
             console.log("Drawing saved and broadcast requested:", savedElement);
         } catch (error: unknown) {
