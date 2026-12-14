@@ -55,6 +55,7 @@ export default function Whiteboard() {
 
     const [elements, setElements] = useState<SavedElement[]>([]);
 
+    const elementsLoadVersion = useRef(0);
     // 1. Initialize Socket.IO connection.
     useEffect(() => {
         let socket: Socket;
@@ -143,6 +144,7 @@ export default function Whiteboard() {
     }, [roomId]);
 
     // 3. Join the Socket.IO board room.
+
     useEffect(() => {
         const socket = socketRef.current;
         const currentRoomId = board?.roomId;
@@ -156,61 +158,50 @@ export default function Whiteboard() {
             console.log("New drawing received:", element);
 
             setElements((previousElements) => {
-                // Prevent duplicate drawings.
                 const alreadyExists = previousElements.some(
                     (item) => String(item.id) === String(element.id)
                 );
 
-                if (alreadyExists) {
-                    return previousElements;
-                }
+                if (alreadyExists) return previousElements;
 
                 return [...previousElements, element];
             });
         };
 
-        // Register the listener.
-        socket.on("new-drawing", handleNewDrawing);
-
-
+        // Receive clear-board events from the backend.
         const handleBoardCleared = (payload: {
             roomId: string;
             deletedCount: number;
         }) => {
-            console.log("Board cleared by a user:", payload);
+            console.log("BOARD CLEARED EVENT RECEIVED:", payload);
 
             if (payload.roomId !== currentRoomId) {
                 return;
             }
 
-            // Remove all drawings from React state.
+            // Invalidate any older pending elements request.
+            elementsLoadVersion.current += 1;
+
             setElements([]);
 
-            console.log("Canvas cleared successfully");
+            console.log("Other user's canvas cleared successfully");
         };
 
+        socket.on("new-drawing", handleNewDrawing);
         socket.on("board-cleared", handleBoardCleared);
 
-
-
-
         const joinBoard = () => {
-            console.log("Emitting join-board:", currentRoomId);
+            console.log("Joining board:", currentRoomId);
 
             socket.emit(
                 "join-board",
                 { roomId: currentRoomId },
                 (response: JoinBoardResponse) => {
-                    if (response.success) {
-                        console.log("Board room joined:", response.roomId);
-                    } else {
-                        console.error("Unable to join board:", response.message);
-                    }
+                    console.log("Join board response:", response);
                 }
             );
         };
 
-        // Join when connected or reconnected.
         socket.on("connect", joinBoard);
 
         if (socket.connected) {
@@ -220,6 +211,7 @@ export default function Whiteboard() {
         return () => {
             socket.off("connect", joinBoard);
             socket.off("new-drawing", handleNewDrawing);
+            socket.off("board-cleared", handleBoardCleared);
 
             if (socket.connected) {
                 socket.emit("leave-board", {
@@ -229,11 +221,17 @@ export default function Whiteboard() {
         };
     }, [board?.roomId]);
 
+
     // 4. Load saved drawings.
+
+
     useEffect(() => {
         if (!board?.roomId) return;
 
         let cancelled = false;
+
+        // Assign a unique version to this request.
+        const requestVersion = ++elementsLoadVersion.current;
 
         const loadElements = async () => {
             try {
@@ -243,8 +241,13 @@ export default function Whiteboard() {
                     `/boards/${encodeURIComponent(board.roomId)}/elements`
                 );
 
-                if (!cancelled) {
+                // Ignore outdated responses.
+                if (
+                    !cancelled &&
+                    requestVersion === elementsLoadVersion.current
+                ) {
                     setElements(response.data.elements);
+                    console.log("Saved drawings loaded:", response.data.elements);
                 }
             } catch (error) {
                 if (!cancelled) {
@@ -261,6 +264,8 @@ export default function Whiteboard() {
             cancelled = true;
         };
     }, [board?.roomId]);
+
+
 
     // 5. Render saved drawings on the canvas.
     useEffect(() => {
