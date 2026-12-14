@@ -287,6 +287,21 @@ export const initializeSocket = (httpServer: HttpServer): Server => {
         reason
       );
     });
+
+    socket.on("drawing-created", (element: unknown)=>{
+      try{
+        const roomId = socketData.boardRoom;
+        if(!roomId){
+          console.log("Drawing rejected: User is not in a aboard room");
+          return;
+        }
+        console.log("New drawin received from:", socket.id);
+        socket.to(getRoomName(roomId)).emit("new drawing", element);
+        console.log("Drawing broadcasted to room", roomId);
+      }catch(error){
+        console.error("Drawing broadcast error:", error);
+      }
+    })
   });
 
   console.log("Socket.IO initialized");

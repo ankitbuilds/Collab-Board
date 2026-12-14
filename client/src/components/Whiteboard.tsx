@@ -147,18 +147,30 @@ export default function Whiteboard() {
         const socket = socketRef.current;
         const currentRoomId = board?.roomId;
 
-        console.log("Checking board room:", {
-            socketExists: !!socket,
-            socketConnected: socket?.connected,
-            roomId: currentRoomId,
-        });
-
         if (!socket || !currentRoomId) {
-            console.log(
-                "Cannot join board: socket or room ID is missing"
-            );
             return;
         }
+
+        // Receive drawings from other users.
+        const handleNewDrawing = (element: SavedElement) => {
+            console.log("New drawing received:", element);
+
+            setElements((previousElements) => {
+                // Prevent duplicate drawings.
+                const alreadyExists = previousElements.some(
+                    (item) => String(item.id) === String(element.id)
+                );
+
+                if (alreadyExists) {
+                    return previousElements;
+                }
+
+                return [...previousElements, element];
+            });
+        };
+
+        // Register the listener.
+        socket.on("new-drawing", handleNewDrawing);
 
         const joinBoard = () => {
             console.log("Emitting join-board:", currentRoomId);
@@ -167,42 +179,30 @@ export default function Whiteboard() {
                 "join-board",
                 { roomId: currentRoomId },
                 (response: JoinBoardResponse) => {
-                    console.log("Join board response:", response);
-
                     if (response.success) {
-                        console.log(
-                            "Board room joined:",
-                            response.roomId
-                        );
+                        console.log("Board room joined:", response.roomId);
                     } else {
-                        console.error(
-                            "Unable to join board:",
-                            response.message
-                        );
+                        console.error("Unable to join board:", response.message);
                     }
                 }
             );
         };
 
-        // Join whenever the socket connects or reconnects.
+        // Join when connected or reconnected.
         socket.on("connect", joinBoard);
 
-        // Also handle an already-connected socket.
         if (socket.connected) {
             joinBoard();
         }
 
         return () => {
             socket.off("connect", joinBoard);
+            socket.off("new-drawing", handleNewDrawing);
 
             if (socket.connected) {
-                socket.emit(
-                    "leave-board",
-                    { roomId: currentRoomId },
-                    (response: JoinBoardResponse) => {
-                        console.log("Leave board response:", response);
-                    }
-                );
+                socket.emit("leave-board", {
+                    roomId: currentRoomId,
+                });
             }
         };
     }, [board?.roomId]);
@@ -386,10 +386,19 @@ export default function Whiteboard() {
                 }
             );
 
+            // Get the element saved by the backend.
+            const savedElement = response.data.element;
+
+            // Update the current user's canvas.
             setElements((previous) => [
                 ...previous,
-                response.data.element,
+                savedElement,
             ]);
+
+            // Notify the backend about the new drawing.
+            socketRef.current?.emit("drawing-created", savedElement);
+
+            console.log("Drawing saved and broadcast requested:", savedElement);
         } catch (error: unknown) {
             if (axios.isAxiosError(error)) {
                 console.error("Save drawing failed:", {
