@@ -4,6 +4,7 @@ import mongoose from "mongoose";
 import Board from "../models/Board";
 import BoardElement from "../models/BoardElement";
 import { AuthRequest } from "../middleware/authMiddleware";
+import {getIO} from "../socket";
 
 // Drawing point structure
 type Point = {
@@ -197,3 +198,61 @@ export const createBoardElement = async (
         });
     }
 };
+
+
+//Delete /api/boards/:roomId/elements
+//clear all drawings from a board
+export const clearBoardElements= async(
+    req: AuthRequest,
+    res: Response
+): Promise<void>=>{
+    try{
+        const userId = req.userId;
+        const roomId = req.params.roomId;
+
+        if(!userId){
+            res.status(401).json({
+                message: "Authentication required",
+            });
+            return;     
+        }
+
+        //find board and verify user access
+        const board = await Board.findOne({
+            roomId,
+            $or:[
+                {owner: userId},
+                {participants: userId},
+            ],
+        });
+        if(!board){
+            res.status(404).json({
+                message: "Board not found or access denied",
+            });
+            return;
+        }
+
+        //delete all drwaing elements belonging to this board
+        const result = await BoardElement.deleteMany({
+            board: board._id,
+        });
+        console.log(`Cleared ${result.deletedCount} elements from board ${roomId}`);
+
+        getIO()
+          .to(`board:${roomId}`)
+          .emit("board-cleared",{
+            roomId,
+            deletedCount: result.deletedCount,
+          });
+
+        res.status(200).json({
+            message: "Board cleared successfully",
+            deletedCount: result.deletedCount,
+        });
+    }catch(error){
+        console.error("Clear board elements error:", error);
+        res.status(500).json({
+            message: "Failed to clear baord"
+        });
+    }
+}

@@ -172,6 +172,28 @@ export default function Whiteboard() {
         // Register the listener.
         socket.on("new-drawing", handleNewDrawing);
 
+
+        const handleBoardCleared = (payload: {
+            roomId: string;
+            deletedCount: number;
+        }) => {
+            console.log("Board cleared by a user:", payload);
+
+            if (payload.roomId !== currentRoomId) {
+                return;
+            }
+
+            // Remove all drawings from React state.
+            setElements([]);
+
+            console.log("Canvas cleared successfully");
+        };
+
+        socket.on("board-cleared", handleBoardCleared);
+
+
+
+
         const joinBoard = () => {
             console.log("Emitting join-board:", currentRoomId);
 
@@ -427,14 +449,44 @@ export default function Whiteboard() {
     };
 
     // 9. Clear the visible canvas.
-    const clearCanvas = () => {
-        const canvas = canvasRef.current;
-        if (!canvas) return;
+    const clearCanvas = async () => {
+        if (!board?.roomId) {
+            console.error("Board room ID is missing");
+            return;
+        }
 
-        const context = canvas.getContext("2d");
-        if (!context) return;
+        const confirmed = window.confirm(
+            "Are you sure you want to clear all drawings from this board?"
+        );
 
-        context.clearRect(0, 0, canvas.width, canvas.height);
+        if (!confirmed) return;
+
+        try {
+            const response = await api.delete(
+                `/boards/${encodeURIComponent(board.roomId)}/elements`
+            );
+
+            // Clear the current user's React state.
+            // Other users receive the board-cleared Socket.IO event.
+            setElements([]);
+
+            console.log("Board cleared successfully:", response.data);
+        } catch (error: unknown) {
+            if (axios.isAxiosError(error)) {
+                console.error("Clear board failed:", {
+                    status: error.response?.status,
+                    response: error.response?.data,
+                });
+
+                setError(
+                    error.response?.data?.message ||
+                    "Unable to clear the board."
+                );
+            } else {
+                console.error("Unexpected clear board error:", error);
+                setError("Something went wrong while clearing the board.");
+            }
+        }
     };
 
     if (loading) {
