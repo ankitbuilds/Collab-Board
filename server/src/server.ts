@@ -11,16 +11,6 @@ import { initializeSocket } from "./socket";
 
 const PORT = process.env.PORT || 5000;
 
-// Attach Socket.IO to the same HTTP server
-initializeSocket(httpServer);
-
-  res.status(dbConnected ? 200 : 503).json({
-    status: dbConnected ? "ok" : "degraded",
-    service: "CollabBoard API",
-    database: dbConnected ? "connected" : "disconnected",
-  });
-});
-
 const startServer = async (): Promise<void> => {
   try {
     if (!process.env.JWT_SECRET) {
