@@ -1,9 +1,8 @@
-
 import { useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import api from "../services/api";
-import type { BoardResponse } from "../types/board";
+import type { BoardDetailResponse } from "../types/board";
 import "./Whiteboard.css";
 import axios from "axios";
 import { createSocketConnection } from "../services/socket";
@@ -36,6 +35,34 @@ type JoinBoardResponse = {
     roomId?: string;
 };
 
+type LiveStroke = {
+    strokeId: string;
+    data: StrokeData;
+};
+
+type DrawingStartPayload = {
+    strokeId: string;
+    point: Point;
+    color: string;
+    brushSize: number;
+    tool: Tool;
+};
+
+type DrawingProgressPayload = {
+    strokeId: string;
+    point: Point;
+};
+
+type DrawingEndPayload = {
+    strokeId: string;
+};
+
+type CollaboratorCursor = {
+    userId: string;
+    x: number;
+    y: number;
+};
+
 export default function Whiteboard() {
     const { roomId } = useParams<{ roomId: string }>();
     const navigate = useNavigate();
@@ -44,25 +71,30 @@ export default function Whiteboard() {
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const isDrawing = useRef(false);
     const currentStroke = useRef<StrokeData | null>(null);
+    const currentStrokeId = useRef<string | null>(null);
+    const lastProgressEmit = useRef(0);
 
     const [tool, setTool] = useState<Tool>("pen");
     const [color, setColor] = useState("#2563eb");
     const [brushSize, setBrushSize] = useState(4);
 
-    const [board, setBoard] = useState<BoardResponse["board"]>();
+    const [board, setBoard] = useState<BoardDetailResponse["board"]>();
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState("");
 
     const [elements, setElements] = useState<SavedElement[]>([]);
+    const [liveStrokes, setLiveStrokes] = useState<LiveStroke[]>([]);
+    const [onlineUsers, setOnlineUsers] = useState<string[]>([]);
+    const [cursors, setCursors] = useState<CollaboratorCursor[]>([]);
 
     const elementsLoadVersion = useRef(0);
+
     // 1. Initialize Socket.IO connection.
     useEffect(() => {
         let socket: Socket;
 
         try {
             socket = createSocketConnection();
-
             socketRef.current = socket;
 
             socket.on("connect", () => {
@@ -70,10 +102,7 @@ export default function Whiteboard() {
             });
 
             socket.on("connect_error", (error) => {
-                console.error(
-                    "Socket connection error:",
-                    error.message
-                );
+                console.error("Socket connection error:", error.message);
             });
 
             socket.on("disconnect", (reason) => {
@@ -106,7 +135,7 @@ export default function Whiteboard() {
                 setLoading(true);
                 setError("");
 
-                const response = await api.get<BoardResponse>(
+                const response = await api.get<BoardDetailResponse>(
                     `/boards/${encodeURIComponent(roomId)}`
                 );
 
@@ -119,8 +148,6 @@ export default function Whiteboard() {
                     }
 
                     console.log("Board loaded:", loadedBoard);
-                    console.log("Board room ID:", loadedBoard.roomId);
-
                     setBoard(loadedBoard);
                 }
             } catch (error) {
@@ -143,56 +170,126 @@ export default function Whiteboard() {
         };
     }, [roomId]);
 
-    // 3. Join the Socket.IO board room.
-
+    // 3. Join Socket.IO board room and listen for events.
     useEffect(() => {
         const socket = socketRef.current;
         const currentRoomId = board?.roomId;
 
-        if (!socket || !currentRoomId) {
-            return;
-        }
+        if (!socket || !currentRoomId) return;
 
-        // Receive drawings from other users.
         const handleNewDrawing = (element: SavedElement) => {
             console.log("New drawing received:", element);
 
-            setElements((previousElements) => {
-                const alreadyExists = previousElements.some(
-                    (item) => String(item.id) === String(element.id)
-                );
+            setElements((previous) => {
+                if (previous.some((item) => item.id === element.id)) {
+                    return previous;
+                }
 
-                if (alreadyExists) return previousElements;
-
-                return [...previousElements, element];
+                return [...previous, element];
             });
         };
 
-        // Receive clear-board events from the backend.
+        const handleRemoteDrawingStart = (
+            payload: DrawingStartPayload
+        ) => {
+            setLiveStrokes((previous) => {
+                if (previous.some((stroke) => stroke.strokeId === payload.strokeId)) {
+                    return previous;
+                }
+
+                return [
+                    ...previous,
+                    {
+                        strokeId: payload.strokeId,
+                        data: {
+                            points: [payload.point],
+                            color: payload.color,
+                            brushSize: payload.brushSize,
+                            tool: payload.tool,
+                        },
+                    },
+                ];
+            });
+        };
+
+        const handleRemoteDrawingProgress = (
+            payload: DrawingProgressPayload
+        ) => {
+            setLiveStrokes((previous) =>
+                previous.map((stroke) =>
+                    stroke.strokeId === payload.strokeId
+                        ? {
+                            ...stroke,
+                            data: {
+                                ...stroke.data,
+                                points: [
+                                    ...stroke.data.points,
+                                    payload.point,
+                                ],
+                            },
+                        }
+                        : stroke
+                )
+            );
+        };
+
+        const handleRemoteDrawingEnd = (
+            payload: DrawingEndPayload
+        ) => {
+            setLiveStrokes((previous) =>
+                previous.filter(
+                    (stroke) => stroke.strokeId !== payload.strokeId
+                )
+            );
+        };
+
         const handleBoardCleared = (payload: {
             roomId: string;
             deletedCount: number;
         }) => {
-            console.log("BOARD CLEARED EVENT RECEIVED:", payload);
+            if (payload.roomId !== currentRoomId) return;
 
-            if (payload.roomId !== currentRoomId) {
-                return;
-            }
-
-            // Invalidate any older pending elements request.
             elementsLoadVersion.current += 1;
 
             setElements([]);
+            setLiveStrokes([]);
+            setCursors([]);
 
-            console.log("Other user's canvas cleared successfully");
+            console.log("Board cleared:", payload);
         };
 
-        socket.on("new-drawing", handleNewDrawing);
-        socket.on("board-cleared", handleBoardCleared);
+        const handlePresenceUpdated = (userIds: string[]) => {
+            setOnlineUsers(userIds);
+            console.log("Online users:", userIds);
+        };
+
+        const handleRemoteCursorMoved = (payload: CollaboratorCursor) => {
+            setCursors((previous) => {
+                const existing = previous.some(
+                    (cursor) => cursor.userId === payload.userId
+                );
+
+                if (existing) {
+                    return previous.map((cursor) =>
+                        cursor.userId === payload.userId
+                            ? payload
+                            : cursor
+                    );
+                }
+
+                return [...previous, payload];
+            });
+        };
+
+        const handleRemoteCursorLeft = (payload: { userId: string }) => {
+            setCursors((previous) =>
+                previous.filter(
+                    (cursor) => cursor.userId !== payload.userId
+                )
+            );
+        };
 
         const joinBoard = () => {
-            console.log("Joining board:", currentRoomId);
-
             socket.emit(
                 "join-board",
                 { roomId: currentRoomId },
@@ -202,6 +299,14 @@ export default function Whiteboard() {
             );
         };
 
+        socket.on("new-drawing", handleNewDrawing);
+        socket.on("board-cleared", handleBoardCleared);
+        socket.on("remote-drawing-start", handleRemoteDrawingStart);
+        socket.on("remote-drawing-progress", handleRemoteDrawingProgress);
+        socket.on("remote-drawing-end", handleRemoteDrawingEnd);
+        socket.on("presence-updated", handlePresenceUpdated);
+        socket.on("remote-cursor-moved", handleRemoteCursorMoved);
+        socket.on("remote-cursor-left", handleRemoteCursorLeft);
         socket.on("connect", joinBoard);
 
         if (socket.connected) {
@@ -212,6 +317,12 @@ export default function Whiteboard() {
             socket.off("connect", joinBoard);
             socket.off("new-drawing", handleNewDrawing);
             socket.off("board-cleared", handleBoardCleared);
+            socket.off("remote-drawing-start", handleRemoteDrawingStart);
+            socket.off("remote-drawing-progress", handleRemoteDrawingProgress);
+            socket.off("remote-drawing-end", handleRemoteDrawingEnd);
+            socket.off("presence-updated", handlePresenceUpdated);
+            socket.off("remote-cursor-moved", handleRemoteCursorMoved);
+            socket.off("remote-cursor-left", handleRemoteCursorLeft);
 
             if (socket.connected) {
                 socket.emit("leave-board", {
@@ -221,40 +332,77 @@ export default function Whiteboard() {
         };
     }, [board?.roomId]);
 
-
     // 4. Load saved drawings.
-
-
     useEffect(() => {
         if (!board?.roomId) return;
 
         let cancelled = false;
-
-        // Assign a unique version to this request.
         const requestVersion = ++elementsLoadVersion.current;
+
+        // const loadElements = async () => {
+        //     try {
+        //         const response = await api.get<{
+        //             elements: SavedElement[];
+        //         }>(
+        //             `/boards/${encodeURIComponent(board.roomId)}/elements`
+        //         );
+
+        //         if (
+        //             !cancelled &&
+        //             requestVersion === elementsLoadVersion.current
+        //         ) {
+        //             setElements(response.data.elements);
+        //         }
+        //         // } catch (error) {
+        //         //     if (!cancelled) {
+        //         //         setError("Unable to load saved drawings.");
+        //         //     }
+
+        //         //     console.error("Load drawings error:", error);
+        //         // }
+        //     } catch (error: unknown) {
+        //         console.error("Load drawings error:", error);
+
+        //         if (axios.isAxiosError(error)) {
+        //             console.error("Status:", error.response?.status);
+        //             console.error("Response:", error.response?.data);
+        //             console.error("Request URL:", error.config?.url);
+        //         }
+
+        //         if (!cancelled) {
+        //             setError("Unable to load saved drawings.");
+        //         }
+        //     }
+        // };
+
 
         const loadElements = async () => {
             try {
+                console.log("Loading saved drawings...");
+
                 const response = await api.get<{
                     elements: SavedElement[];
                 }>(
                     `/boards/${encodeURIComponent(board.roomId)}/elements`
                 );
 
-                // Ignore outdated responses.
+                console.log("Saved drawings response:", response.data);
+                console.log("Number of drawings:", response.data.elements?.length);
+
                 if (
                     !cancelled &&
                     requestVersion === elementsLoadVersion.current
                 ) {
                     setElements(response.data.elements);
-                    console.log("Saved drawings loaded:", response.data.elements);
+                    console.log("Saved drawings loaded successfully.");
                 }
-            } catch (error) {
-                if (!cancelled) {
-                    setError("Unable to load saved drawings.");
-                }
-
+            } catch (error: unknown) {
                 console.error("Load drawings error:", error);
+
+                if (axios.isAxiosError(error)) {
+                    console.error("API response:", error.response?.data);
+                    console.error("API status:", error.response?.status);
+                }
             }
         };
 
@@ -265,9 +413,7 @@ export default function Whiteboard() {
         };
     }, [board?.roomId]);
 
-
-
-    // 5. Render saved drawings on the canvas.
+    // 5. Render saved and temporary drawings.
     useEffect(() => {
         const canvas = canvasRef.current;
         if (!canvas) return;
@@ -277,23 +423,20 @@ export default function Whiteboard() {
 
         context.clearRect(0, 0, canvas.width, canvas.height);
 
-        elements.forEach((element) => {
-            const { points, color, brushSize, tool } = element.data;
+        const renderStroke = (data: StrokeData) => {
+            const { points, color, brushSize, tool } = data;
 
-            if (!points || points.length === 0) return;
+            if (!points.length) return;
 
             context.beginPath();
             context.lineCap = "round";
             context.lineJoin = "round";
-
             context.strokeStyle = color;
             context.lineWidth =
                 tool === "eraser" ? brushSize * 4 : brushSize;
 
             context.globalCompositeOperation =
-                tool === "eraser"
-                    ? "destination-out"
-                    : "source-over";
+                tool === "eraser" ? "destination-out" : "source-over";
 
             context.moveTo(points[0].x, points[0].y);
 
@@ -309,30 +452,28 @@ export default function Whiteboard() {
             }
 
             context.stroke();
-        });
+        };
+
+        elements.forEach((element) => renderStroke(element.data));
+        liveStrokes.forEach((stroke) => renderStroke(stroke.data));
 
         context.globalCompositeOperation = "source-over";
-    }, [elements]);
+    }, [elements, liveStrokes]);
 
-    // Convert pointer coordinates to canvas coordinates.
+    // 6. Convert pointer coordinates.
     const getCanvasPosition = (
         event: ReactPointerEvent<HTMLCanvasElement>
     ): Point => {
         const canvas = canvasRef.current!;
-
         const rect = canvas.getBoundingClientRect();
 
         return {
-            x:
-                (event.clientX - rect.left) *
-                (canvas.width / rect.width),
-            y:
-                (event.clientY - rect.top) *
-                (canvas.height / rect.height),
+            x: (event.clientX - rect.left) * (canvas.width / rect.width),
+            y: (event.clientY - rect.top) * (canvas.height / rect.height),
         };
     };
 
-    // 6. Start drawing.
+    // 7. Start drawing.
     const startDrawing = (
         event: ReactPointerEvent<HTMLCanvasElement>
     ) => {
@@ -354,24 +495,32 @@ export default function Whiteboard() {
             tool,
         };
 
+        const strokeId = crypto.randomUUID();
+        currentStrokeId.current = strokeId;
+        lastProgressEmit.current = 0;
+
+        socketRef.current?.emit("drawing-start", {
+            strokeId,
+            point: { x, y },
+            color,
+            brushSize,
+            tool,
+        });
+
         context.beginPath();
         context.moveTo(x, y);
-
         context.lineCap = "round";
         context.lineJoin = "round";
-
         context.globalCompositeOperation =
             tool === "eraser" ? "destination-out" : "source-over";
-
         context.strokeStyle = color;
         context.lineWidth =
             tool === "eraser" ? brushSize * 4 : brushSize;
-
         context.lineTo(x + 0.1, y + 0.1);
         context.stroke();
     };
 
-    // 7. Continue drawing.
+    // 8. Continue drawing.
     const draw = (
         event: ReactPointerEvent<HTMLCanvasElement>
     ) => {
@@ -389,9 +538,23 @@ export default function Whiteboard() {
 
         context.lineTo(x, y);
         context.stroke();
+
+        const now = Date.now();
+
+        if (
+            currentStrokeId.current &&
+            now - lastProgressEmit.current >= 30
+        ) {
+            socketRef.current?.emit("drawing-progress", {
+                strokeId: currentStrokeId.current,
+                point: { x, y },
+            });
+
+            lastProgressEmit.current = now;
+        }
     };
 
-    // 8. Save drawing to the backend.
+    // 9. Save drawing.
     const stopDrawing = async () => {
         if (!isDrawing.current) return;
 
@@ -399,6 +562,13 @@ export default function Whiteboard() {
 
         const stroke = currentStroke.current;
         currentStroke.current = null;
+
+        const strokeId = currentStrokeId.current;
+        currentStrokeId.current = null;
+
+        if (strokeId) {
+            socketRef.current?.emit("drawing-end", { strokeId });
+        }
 
         if (!stroke || !board?.roomId) return;
 
@@ -413,34 +583,26 @@ export default function Whiteboard() {
                 }
             );
 
-            // Get the element saved by the backend.
             const savedElement = response.data.element;
 
-            // Update the current user's canvas.
             setElements((previous) => [
                 ...previous,
                 savedElement,
             ]);
 
-            // Notify the backend about the new drawing.
             socketRef.current?.emit(
                 "drawing-created",
                 savedElement,
-                (response: {
+                (result: {
                     success: boolean;
                     message: string;
                 }) => {
-                    console.log("Broadcast acknowledgement:", response);
+                    console.log("Broadcast acknowledgement:", result);
                 }
             );
-
-            console.log("Drawing saved and broadcast requested:", savedElement);
         } catch (error: unknown) {
             if (axios.isAxiosError(error)) {
-                console.error("Save drawing failed:", {
-                    status: error.response?.status,
-                    response: error.response?.data,
-                });
+                console.error("Save drawing failed:", error.response?.data);
 
                 setError(
                     error.response?.data?.message ||
@@ -453,12 +615,9 @@ export default function Whiteboard() {
         }
     };
 
-    // 9. Clear the visible canvas.
+    // 10. Clear canvas.
     const clearCanvas = async () => {
-        if (!board?.roomId) {
-            console.error("Board room ID is missing");
-            return;
-        }
+        if (!board?.roomId) return;
 
         const confirmed = window.confirm(
             "Are you sure you want to clear all drawings from this board?"
@@ -471,36 +630,44 @@ export default function Whiteboard() {
                 `/boards/${encodeURIComponent(board.roomId)}/elements`
             );
 
-            // Clear the current user's React state.
-            // Other users receive the board-cleared Socket.IO event.
             setElements([]);
+            setLiveStrokes([]);
 
-            console.log("Board cleared successfully:", response.data);
+            console.log("Board cleared:", response.data);
         } catch (error: unknown) {
             if (axios.isAxiosError(error)) {
-                console.error("Clear board failed:", {
-                    status: error.response?.status,
-                    response: error.response?.data,
-                });
-
                 setError(
                     error.response?.data?.message ||
                     "Unable to clear the board."
                 );
             } else {
-                console.error("Unexpected clear board error:", error);
                 setError("Something went wrong while clearing the board.");
             }
         }
     };
 
+    // 11. Send cursor movement.
+    const handleCursorMove = (
+        event: ReactPointerEvent<HTMLCanvasElement>
+    ) => {
+        const point = getCanvasPosition(event);
+
+        socketRef.current?.emit("cursor-move", point);
+    };
+
+    const handleCursorLeave = () => {
+        socketRef.current?.emit("cursor-leave");
+    };
+
+    // Loading screen.
     if (loading) {
         return <p>Loading board...</p>;
     }
 
+    // Error screen.
     if (error || !board) {
         return (
-            <main>
+            <main className="whiteboard-container">
                 <p role="alert">
                     {error || "Board not found"}
                 </p>
@@ -512,16 +679,27 @@ export default function Whiteboard() {
         );
     }
 
+    // Main whiteboard.
     return (
         <main className="whiteboard-container">
-            <header>
-                <h1>{board.name}</h1>
+            <header className="whiteboard-header">
+                <div>
+                    <h1>{board.name}</h1>
+                    <p>Room ID: {board.roomId}</p>
+                </div>
 
-                <p>Room ID: {board.roomId}</p>
+                <div>
+                    <p>
+                        Online collaborators: {onlineUsers.length}
+                    </p>
 
-                <button onClick={() => navigate("/dashboard")}>
-                    Back to Dashboard
-                </button>
+                    <button
+                        type="button"
+                        onClick={() => navigate("/dashboard")}
+                    >
+                        Back to Dashboard
+                    </button>
+                </div>
             </header>
 
             <section className="whiteboard-toolbar">
@@ -566,25 +744,44 @@ export default function Whiteboard() {
                     />
                 </label>
 
-                <button type="button" onClick={clearCanvas}>
+                <button
+                    type="button"
+                    onClick={clearCanvas}
+                >
                     Clear canvas
                 </button>
             </section>
 
-            <canvas
-                ref={canvasRef}
-                width={1200}
-                height={700}
-                className="whiteboard-canvas"
-                onPointerDown={startDrawing}
-                onPointerMove={draw}
-                onPointerUp={stopDrawing}
-                onPointerCancel={stopDrawing}
-                onLostPointerCapture={() => {
-                    isDrawing.current = false;
-                    currentStroke.current = null;
-                }}
-            />
+            <div className="whiteboard-canvas-wrapper">
+                <canvas
+                    ref={canvasRef}
+                    width={1200}
+                    height={700}
+                    className="whiteboard-canvas"
+                    onPointerDown={startDrawing}
+                    onPointerMove={(event) => {
+                        draw(event);
+                        handleCursorMove(event);
+                    }}
+                    onPointerUp={stopDrawing}
+                    onPointerCancel={stopDrawing}
+                    onPointerLeave={handleCursorLeave}
+                    onLostPointerCapture={stopDrawing}
+                />
+
+                {cursors.map((cursor) => (
+                    <div
+                        key={cursor.userId}
+                        className="collaborator-cursor"
+                        style={{
+                            left: `${(cursor.x / 1200) * 100}%`,
+                            top: `${(cursor.y / 700) * 100}%`,
+                        }}
+                    >
+                        <span>👆 {cursor.userId.slice(-6)}</span>
+                    </div>
+                ))}
+            </div>
         </main>
     );
 }

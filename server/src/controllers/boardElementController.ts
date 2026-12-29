@@ -212,12 +212,13 @@ export const clearBoardElements = async (
 
         if (!userId) {
             res.status(401).json({
+                success: false,
                 message: "Authentication required",
             });
             return;
         }
 
-        //find board and verify user access
+        // Find the requested board and verify access.
         const board = await Board.findOne({
             roomId,
             $or: [
@@ -225,50 +226,45 @@ export const clearBoardElements = async (
                 { participants: userId },
             ],
         });
+
         if (!board) {
             res.status(404).json({
+                success: false,
                 message: "Board not found or access denied",
             });
             return;
         }
 
-        //delete all drwaing elements belonging to this board
+        // Delete only drawings belonging to this board.
         const result = await BoardElement.deleteMany({
             board: board._id,
         });
-        console.log(`Cleared ${result.deletedCount} elements from board ${roomId}`);
 
-        // getIO()
-        //   .to(`board:${roomId}`)
-        //   .emit("board-cleared",{
-        //     roomId,
-        //     deletedCount: result.deletedCount,
-        //   });
+        console.log("CLEAR CANVAS:", {
+            roomId,
+            boardId: board._id.toString(),
+            deletedCount: result.deletedCount,
+        });
 
-        const roomName = `board:${roomId}`;
-
-        console.log("CLEAR EVENT: Broadcasting to room:", roomName);
-
-        console.log(
-            "CONNECTED USERS IN ROOM:",
-            getIO().sockets.adapter.rooms.get(roomName)?.size ?? 0
-        );
-
-        getIO().to(roomName).emit("board-cleared", {
+        // Notify all collaborators in this particular board.
+        getIO().to(`board:${roomId}`).emit("board-cleared", {
             roomId,
             deletedCount: result.deletedCount,
         });
 
-        console.log("CLEAR EVENT: Broadcast completed");
-
         res.status(200).json({
+            success: true,
             message: "Board cleared successfully",
+            roomId,
             deletedCount: result.deletedCount,
         });
+
     } catch (error) {
         console.error("Clear board elements error:", error);
+
         res.status(500).json({
-            message: "Failed to clear baord"
+            success: false,
+            message: "Failed to clear board",
         });
     }
-}
+};

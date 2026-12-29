@@ -1,7 +1,14 @@
 import {Router} from "express";
 import {protect} from "../middleware/authMiddleware";
-import {createBoard,getMyBoards,getBoardByRoomId,joinBoard} from "../controllers/boardController";
-import {getBoardElements, createBoardElement, clearBoardElements} from "../controllers/boardElementController"
+import {
+    createBoard,
+    getMyBoards,
+    getBoardElements,
+    createBoardElement,
+    clearBoardElements,
+    getBoardByRoomId,
+    joinBoard,
+} from "../controllers/boardController";
 
 const router = Router();
 
@@ -14,6 +21,9 @@ router.get("/:roomId/elements", getBoardElements);
 router.post("/:roomId/elements", createBoardElement);
 router.delete("/:roomId/elements", clearBoardElements);
 router.get("/:roomId", getBoardByRoomId);
+router.get("/:roomId/elements", getBoardElements);
+router.post("/:roomId/elements", createBoardElement);
+router.delete("/:roomId/elements", clearBoardElements);
 router.post("/:roomId/join", joinBoard);
 
 export default router;

@@ -3,7 +3,22 @@ import { Request, Response } from "express";
 import mongoose from "mongoose";
 import { randomBytes } from "crypto";
 import Board from "../models/Board";
+import BoardElement from "../models/BoardElement";
 import { AuthRequest } from "../middleware/authMiddleware";
+
+const findAccessibleBoard = async (roomId: string, userId: string) => {
+  const board = await Board.findOne({ roomId });
+
+  if (
+    !board ||
+    (!board.owner.equals(userId) &&
+      !board.participants.some((id) => id.equals(userId)))
+  ) {
+    return null;
+  }
+
+  return board;
+};
 
 // POST /api/boards
 export const createBoard = async (
@@ -179,5 +194,150 @@ export const joinBoard = async (
   } catch (error) {
     console.error("Join board error:", error);
     res.status(500).json({ message: "Failed to join board" });
+  }
+};
+
+// GET /api/boards/:roomId/elements
+export const getBoardElements = async (
+  req: AuthRequest,
+  res: Response
+): Promise<void> => {
+  try {
+    const userId = req.userId;
+    const roomId = req.params.roomId;
+
+    if (!userId) {
+      res.status(401).json({ message: "Authentication required" });
+      return;
+    }
+
+    if (typeof roomId !== "string") {
+      res.status(400).json({ message: "Invalid board room ID" });
+      return;
+    }
+
+    const board = await findAccessibleBoard(roomId, userId);
+    if (!board) {
+      res.status(404).json({
+        message: "Board not found or you do not have access",
+      });
+      return;
+    }
+
+    const elements = await BoardElement.find({ board: board._id }).sort({
+      createdAt: 1,
+    });
+
+    res.status(200).json({
+      elements: elements.map((element) => ({
+        id: element._id.toString(),
+        type: element.type,
+        data: element.data,
+        createdBy: element.createdBy.toString(),
+      })),
+    });
+  } catch (error) {
+    console.error("Get board elements error:", error);
+    res.status(500).json({ message: "Failed to fetch board elements" });
+  }
+};
+
+// POST /api/boards/:roomId/elements
+export const createBoardElement = async (
+  req: AuthRequest,
+  res: Response
+): Promise<void> => {
+  try {
+    const userId = req.userId;
+    const roomId = req.params.roomId;
+    const { type, data } = req.body as {
+      type?: "line" | "rectangle" | "circle" | "text";
+      data?: Record<string, unknown>;
+    };
+
+    if (!userId) {
+      res.status(401).json({ message: "Authentication required" });
+      return;
+    }
+
+    if (typeof roomId !== "string") {
+      res.status(400).json({ message: "Invalid board room ID" });
+      return;
+    }
+
+    const board = await findAccessibleBoard(roomId, userId);
+    if (!board) {
+      res.status(404).json({
+        message: "Board not found or you do not have access",
+      });
+      return;
+    }
+
+    if (!type || !["line", "rectangle", "circle", "text"].includes(type)) {
+      res.status(400).json({ message: "Valid element type is required" });
+      return;
+    }
+
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+      res.status(400).json({ message: "Element data is required" });
+      return;
+    }
+
+    const element = await BoardElement.create({
+      board: board._id,
+      type,
+      data,
+      createdBy: new mongoose.Types.ObjectId(userId),
+    });
+
+    res.status(201).json({
+      element: {
+        id: element._id.toString(),
+        type: element.type,
+        data: element.data,
+        createdBy: element.createdBy.toString(),
+      },
+    });
+  } catch (error) {
+    console.error("Create board element error:", error);
+    res.status(500).json({ message: "Failed to save board element" });
+  }
+};
+
+// DELETE /api/boards/:roomId/elements
+export const clearBoardElements = async (
+  req: AuthRequest,
+  res: Response
+): Promise<void> => {
+  try {
+    const userId = req.userId;
+    const roomId = req.params.roomId;
+
+    if (!userId) {
+      res.status(401).json({ message: "Authentication required" });
+      return;
+    }
+
+    if (typeof roomId !== "string") {
+      res.status(400).json({ message: "Invalid board room ID" });
+      return;
+    }
+
+    const board = await findAccessibleBoard(roomId, userId);
+    if (!board) {
+      res.status(404).json({
+        message: "Board not found or you do not have access",
+      });
+      return;
+    }
+
+    const result = await BoardElement.deleteMany({ board: board._id });
+    res.status(200).json({
+      message: "Board cleared successfully",
+      deletedCount: result.deletedCount,
+    });
+  } catch (error) {
+    console.error("Clear board elements error:", error);
+    res.status(500).json({ message: "Failed to clear board" });
   }
 };
