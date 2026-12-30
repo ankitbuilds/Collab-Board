@@ -4,8 +4,16 @@ import { useNavigate } from "react-router-dom";
 import api from "../services/api";
 import type { Board, BoardResponse } from "../types/board";
 
+type DashboardBoard = Board & {
+  isOwner?: boolean;
+};
+
+type DashboardBoardResponse = Omit<BoardResponse, "boards"> & {
+  boards: DashboardBoard[];
+};
+
 export default function Dashboard() {
-  const [boards, setBoards] = useState<Board[]>([]);
+  const [boards, setBoards] = useState<DashboardBoard[]>([]);
   const [boardName, setBoardName] = useState("");
   const [roomId, setRoomId] = useState("");
   const [error, setError] = useState("");
@@ -14,12 +22,10 @@ export default function Dashboard() {
 
   const navigate = useNavigate();
 
-  // Load boards belonging to the current user.
   const loadBoards = useCallback(async () => {
     try {
       setError("");
-
-      const response = await api.get<BoardResponse>("/boards");
+      const response = await api.get<DashboardBoardResponse>("/boards");
       setBoards(response.data.boards ?? []);
     } catch {
       setError("Unable to load boards. Please log in again.");
@@ -32,12 +38,10 @@ export default function Dashboard() {
     void loadBoards();
   }, [loadBoards]);
 
-  // Navigate to a particular board.
   const openBoard = (id: string) => {
     navigate(`/board/${encodeURIComponent(id)}`);
   };
 
-  // Create a new board.
   const createBoard = async () => {
     if (!boardName.trim()) {
       setError("Enter a board name.");
@@ -52,11 +56,13 @@ export default function Dashboard() {
         name: boardName.trim(),
       });
 
-      const newBoard = response.data.board;
+      const newBoard: DashboardBoard = {
+        ...response.data.board,
+        isOwner: true,
+      };
 
       setBoards((current) => [newBoard, ...current]);
       setBoardName("");
-
       openBoard(newBoard.roomId);
     } catch {
       setError("Could not create board. Please try again.");
@@ -65,7 +71,6 @@ export default function Dashboard() {
     }
   };
 
-  // Join a board using its room ID.
   const joinBoard = async () => {
     const id = roomId.trim();
 
@@ -78,10 +83,7 @@ export default function Dashboard() {
     setError("");
 
     try {
-      await api.post(
-        `/boards/${encodeURIComponent(id)}/join`
-      );
-
+      await api.post(`/boards/${encodeURIComponent(id)}/join`);
       openBoard(id);
     } catch {
       setError("Could not join board. Check the room ID and your access.");
@@ -90,7 +92,56 @@ export default function Dashboard() {
     }
   };
 
-  // Log out the current user.
+  // Permanently delete a board as its owner.
+  const deleteBoard = async (board: DashboardBoard) => {
+    const confirmed = window.confirm(
+      `Permanently delete "${board.name}" and all its drawings? This cannot be undone.`
+    );
+
+    if (!confirmed) return;
+
+    try {
+      setError("");
+
+      await api.delete(
+        `/boards/${encodeURIComponent(board.roomId)}`
+      );
+
+      setBoards((current) =>
+        current.filter((item) => item.roomId !== board.roomId)
+      );
+    } catch (error: any) {
+      setError(
+        error.response?.data?.message || "Unable to delete board."
+      );
+    }
+  };
+
+  // Leave a shared board without deleting it.
+  const leaveBoard = async (board: DashboardBoard) => {
+    const confirmed = window.confirm(
+      `Leave "${board.name}"? It will disappear from your dashboard, but other collaborators will keep the board.`
+    );
+
+    if (!confirmed) return;
+
+    try {
+      setError("");
+
+      await api.delete(
+        `/boards/${encodeURIComponent(board.roomId)}/leave`
+      );
+
+      setBoards((current) =>
+        current.filter((item) => item.roomId !== board.roomId)
+      );
+    } catch (error: any) {
+      setError(
+        error.response?.data?.message || "Unable to leave board."
+      );
+    }
+  };
+
   const logout = () => {
     localStorage.removeItem("token");
     navigate("/login", { replace: true });
@@ -158,7 +209,9 @@ export default function Dashboard() {
             {boards.map((board) => (
               <li key={board.roomId}>
                 <strong>{board.name}</strong>
+
                 <p>Room ID: {board.roomId}</p>
+                <p>{board.isOwner ? "Owner" : "Collaborator"}</p>
 
                 <button
                   type="button"
@@ -166,6 +219,22 @@ export default function Dashboard() {
                 >
                   Open Board
                 </button>
+
+                {board.isOwner ? (
+                  <button
+                    type="button"
+                    onClick={() => void deleteBoard(board)}
+                  >
+                    Delete Board
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void leaveBoard(board)}
+                  >
+                    Leave Board
+                  </button>
+                )}
               </li>
             ))}
           </ul>

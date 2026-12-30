@@ -1,3 +1,4 @@
+
 import { useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { useParams, useNavigate } from "react-router-dom";
@@ -73,6 +74,7 @@ export default function Whiteboard() {
     const currentStroke = useRef<StrokeData | null>(null);
     const currentStrokeId = useRef<string | null>(null);
     const lastProgressEmit = useRef(0);
+    const elementsLoadVersion = useRef(0);
 
     const [tool, setTool] = useState<Tool>("pen");
     const [color, setColor] = useState("#2563eb");
@@ -86,8 +88,6 @@ export default function Whiteboard() {
     const [liveStrokes, setLiveStrokes] = useState<LiveStroke[]>([]);
     const [onlineUsers, setOnlineUsers] = useState<string[]>([]);
     const [cursors, setCursors] = useState<CollaboratorCursor[]>([]);
-
-    const elementsLoadVersion = useRef(0);
 
     // 1. Initialize Socket.IO connection.
     useEffect(() => {
@@ -193,7 +193,11 @@ export default function Whiteboard() {
             payload: DrawingStartPayload
         ) => {
             setLiveStrokes((previous) => {
-                if (previous.some((stroke) => stroke.strokeId === payload.strokeId)) {
+                if (
+                    previous.some(
+                        (stroke) => stroke.strokeId === payload.strokeId
+                    )
+                ) {
                     return previous;
                 }
 
@@ -258,12 +262,23 @@ export default function Whiteboard() {
             console.log("Board cleared:", payload);
         };
 
+        // Handle permanent board deletion.
+        const handleBoardDeleted = (payload: { roomId: string }) => {
+            if (payload.roomId !== currentRoomId) return;
+
+            alert("This board has been permanently deleted by its owner.");
+
+            navigate("/dashboard", { replace: true });
+        };
+
         const handlePresenceUpdated = (userIds: string[]) => {
             setOnlineUsers(userIds);
             console.log("Online users:", userIds);
         };
 
-        const handleRemoteCursorMoved = (payload: CollaboratorCursor) => {
+        const handleRemoteCursorMoved = (
+            payload: CollaboratorCursor
+        ) => {
             setCursors((previous) => {
                 const existing = previous.some(
                     (cursor) => cursor.userId === payload.userId
@@ -299,8 +314,10 @@ export default function Whiteboard() {
             );
         };
 
+        // Register socket listeners.
         socket.on("new-drawing", handleNewDrawing);
         socket.on("board-cleared", handleBoardCleared);
+        socket.on("board-deleted", handleBoardDeleted);
         socket.on("remote-drawing-start", handleRemoteDrawingStart);
         socket.on("remote-drawing-progress", handleRemoteDrawingProgress);
         socket.on("remote-drawing-end", handleRemoteDrawingEnd);
@@ -313,10 +330,12 @@ export default function Whiteboard() {
             joinBoard();
         }
 
+        // Remove listeners when the component unmounts.
         return () => {
             socket.off("connect", joinBoard);
             socket.off("new-drawing", handleNewDrawing);
             socket.off("board-cleared", handleBoardCleared);
+            socket.off("board-deleted", handleBoardDeleted);
             socket.off("remote-drawing-start", handleRemoteDrawingStart);
             socket.off("remote-drawing-progress", handleRemoteDrawingProgress);
             socket.off("remote-drawing-end", handleRemoteDrawingEnd);
@@ -330,7 +349,7 @@ export default function Whiteboard() {
                 });
             }
         };
-    }, [board?.roomId]);
+    }, [board?.roomId, navigate]);
 
     // 4. Load saved drawings.
     useEffect(() => {
@@ -338,43 +357,6 @@ export default function Whiteboard() {
 
         let cancelled = false;
         const requestVersion = ++elementsLoadVersion.current;
-
-        // const loadElements = async () => {
-        //     try {
-        //         const response = await api.get<{
-        //             elements: SavedElement[];
-        //         }>(
-        //             `/boards/${encodeURIComponent(board.roomId)}/elements`
-        //         );
-
-        //         if (
-        //             !cancelled &&
-        //             requestVersion === elementsLoadVersion.current
-        //         ) {
-        //             setElements(response.data.elements);
-        //         }
-        //         // } catch (error) {
-        //         //     if (!cancelled) {
-        //         //         setError("Unable to load saved drawings.");
-        //         //     }
-
-        //         //     console.error("Load drawings error:", error);
-        //         // }
-        //     } catch (error: unknown) {
-        //         console.error("Load drawings error:", error);
-
-        //         if (axios.isAxiosError(error)) {
-        //             console.error("Status:", error.response?.status);
-        //             console.error("Response:", error.response?.data);
-        //             console.error("Request URL:", error.config?.url);
-        //         }
-
-        //         if (!cancelled) {
-        //             setError("Unable to load saved drawings.");
-        //         }
-        //     }
-        // };
-
 
         const loadElements = async () => {
             try {
@@ -387,7 +369,10 @@ export default function Whiteboard() {
                 );
 
                 console.log("Saved drawings response:", response.data);
-                console.log("Number of drawings:", response.data.elements?.length);
+                console.log(
+                    "Number of drawings:",
+                    response.data.elements?.length
+                );
 
                 if (
                     !cancelled &&
@@ -402,6 +387,10 @@ export default function Whiteboard() {
                 if (axios.isAxiosError(error)) {
                     console.error("API response:", error.response?.data);
                     console.error("API status:", error.response?.status);
+                }
+
+                if (!cancelled) {
+                    setError("Unable to load saved drawings.");
                 }
             }
         };

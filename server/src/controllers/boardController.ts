@@ -5,6 +5,7 @@ import { randomBytes } from "crypto";
 import Board from "../models/Board";
 import BoardElement from "../models/BoardElement";
 import { AuthRequest } from "../middleware/authMiddleware";
+import {getIO} from "../socket";
 
 const findAccessibleBoard = async (roomId: string, userId: string) => {
   const board = await Board.findOne({ roomId });
@@ -94,17 +95,18 @@ export const getMyBoards = async (
     }).sort({ updatedAt: -1 });
 
     res.status(200).json({
-      count: boards.length,
-      boards: boards.map((board) => ({
-        id: board._id.toString(),
-        name: board.name,
-        roomId: board.roomId,
-        owner: board.owner.toString(),
-        participants: board.participants.map((id) => id.toString()),
-        createdAt: board.createdAt,
-        updatedAt: board.updatedAt,
-      })),
-    });
+  count: boards.length,
+  boards: boards.map((board) => ({
+    id: board._id.toString(),
+    name: board.name,
+    roomId: board.roomId,
+    owner: board.owner.toString(),
+    participants: board.participants.map((id) => id.toString()),
+    isOwner: board.owner.toString() === userId,
+    createdAt: board.createdAt,
+    updatedAt: board.updatedAt,
+  })),
+});
   } catch (error) {
     console.error("Get boards error:", error);
     res.status(500).json({ message: "Failed to fetch boards" });
@@ -341,3 +343,129 @@ export const clearBoardElements = async (
     res.status(500).json({ message: "Failed to clear board" });
   }
 };
+
+export const deleteBoard = async(
+  req: AuthRequest,
+  res: Response
+): Promise<void> =>{
+  try{
+    const userId = req.userId;
+    const {roomId} = req.params;
+
+    if(!userId){
+      res.status(401).json({message: "Authentication required"});
+      return;
+    }
+
+    const board = await Board.findOne({roomId});
+
+    if(!board){
+      res.status(404).json({message: "Boardnot found"});
+      return;
+    }
+    const roomName = `board:${roomId}`;
+
+    getIO().to(roomName).emit("board-deleted", {roomId});
+
+    await BoardElement.deleteMany({board: board._id});
+
+    await Board.deleteOne({_id: board._id});
+
+    const sockets = await getIO().in(roomName).fetchSockets();
+
+    await Promise.all(
+      sockets.map((socket)=>socket.leave(roomName))
+    );
+
+    res.status(200).json({
+      success: true,
+      message: "Board permanently deleted",
+      roomId,
+    });
+  }catch(error){
+    console.error("Delete board error: ", error);
+    res.status(500).json({
+      message: "Failed to delete board",
+    })
+  }
+}
+
+
+// DELETE /api/boards/:roomId/leave
+// Remove the current collaborator without deleting the board.
+export const leaveBoard = async(
+  req: AuthRequest,
+  res: Response
+
+): Promise<void> =>{
+  try{
+    const userId = req.userId;
+    const {roomId} = req.params;
+
+    if(!userId){
+      res.status(401).json({message:"Authenticate required"});
+      return;
+    }
+    const board = await Board.findOne({roomId});
+     if(!board){
+      res.status(404).json({message: "Board not found"});
+      return;
+     }
+
+     if(board.owner.toString() === userId){
+      res.status(403).json({
+        message: "The board owner cannot leave their own board",
+      });
+      return;
+     }
+
+     const isParticipant = board.participants.some(
+      (id)=>id.toString()=== userId
+     );
+     if(!isParticipant){
+      res.status(403).json({
+        message: "You are not a collaborator on ths board"
+      });
+      return;
+     }
+
+     await Board.updateOne(
+      {_id: board._id},
+      {$pull: {participants: new mongoose.Types.ObjectId(userId)}}
+     );
+
+     const io = getIO();
+     const roomName = `board:${roomId}`;
+     const remainingUserIds = new Set<string>();
+
+     const sockets = await io.in(roomName).fetchSockets();
+
+     for(const socket of sockets){
+      const socketUserId = (
+        socket.data as{userId? : string}
+      ).userId;
+
+      if(socketUserId === userId){
+        await socket.leave(roomName);
+        (socket.data as {boardRoom?: string}).boardRoom = undefined;
+      }else if(socketUserId){
+        remainingUserIds.add(socketUserId);
+      }
+     }
+
+     io.to(roomName).emit(
+      "presence-updated",
+      Array.from(remainingUserIds)
+     );
+     res.status(200).json({
+      success: true,
+      message: "left the board successfully",
+      roomId,
+     });
+  }catch(error){
+    console.error("Leave board error:", error);
+    res.status(500).json({
+      messae: "Failed to leave board",
+    })
+  }
+}

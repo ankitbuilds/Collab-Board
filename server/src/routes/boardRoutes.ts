@@ -8,6 +8,8 @@ import {
     clearBoardElements,
     getBoardByRoomId,
     joinBoard,
+    deleteBoard,
+    leaveBoard,
 } from "../controllers/boardController";
 
 const router = Router();
@@ -20,6 +22,11 @@ router.get("/", getMyBoards);
 router.get("/:roomId/elements", getBoardElements);
 router.post("/:roomId/elements", createBoardElement);
 router.delete("/:roomId/elements", clearBoardElements);
+
+router.post("/:roomId/join", joinBoard);
+
+router.delete("/:roomId/leave", leaveBoard);
+router.delete("/:roomId", deleteBoard);
 router.get("/:roomId", getBoardByRoomId);
 router.get("/:roomId/elements", getBoardElements);
 router.post("/:roomId/elements", createBoardElement);
